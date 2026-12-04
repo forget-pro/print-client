@@ -155,6 +155,7 @@
         v-if="state.fileList.length"
         v-model="state.fileList"
         class="grid"
+        :class="{ landscape: state.layout === 'landscape' }"
         :animation="180"
         force-fallback
         :fallback-on-body="true"
@@ -1778,6 +1779,10 @@ button.version-badge {
   gap: 16px;
 }
 
+.grid.landscape {
+  grid-template-columns: repeat(auto-fill, minmax(252px, 1fr));
+}
+
 .card {
   position: relative;
   overflow: hidden;
@@ -1787,6 +1792,10 @@ button.version-badge {
   background: #fff;
   box-shadow: 0 8px 20px rgba(23, 32, 51, 0.04);
   cursor: grab;
+}
+
+.grid.landscape .card {
+  aspect-ratio: 4 / 3;
 }
 
 .card:active {
