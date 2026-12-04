@@ -33,6 +33,9 @@ import path from "node:path";
 import os from "node:os";
 
 const { autoUpdater } = electronUpdater;
+
+sharp.cache({ memory: 32, files: 0, items: 16 });
+sharp.concurrency(1);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // The built directory structure
@@ -165,10 +168,12 @@ async function createWindow() {
     title: "图片打印",
     width: 1320,
     height: 880,
-    backgroundColor: viewerLaunch ? "#2a2c31" : "#eef1f6",
+    backgroundColor: viewerLaunch ? "#2a2c31" : "#f5f5f7",
     icon: path.join(process.env.VITE_PUBLIC, "logo.png"),
     webPreferences: {
       preload,
+      spellcheck: false,
+      backgroundThrottling: true,
     },
   });
   enableTextEditing(win.webContents);
@@ -187,7 +192,10 @@ async function createWindow() {
   win.webContents.on("did-finish-load", () => {
     logInfo(`软件已启动 v${app.getVersion()}`);
     setupUpdater();
-    if (app.isPackaged && readSettings().checkOnStartup) autoUpdater.checkForUpdates().catch(() => {});
+    if (app.isPackaged && readSettings().checkOnStartup) {
+      updateStopped = false;
+      autoUpdater.checkForUpdates().then((result) => rememberUpdate(result)).catch(() => {});
+    }
   });
 
   // Make all links open with the browser, not with the application
@@ -937,10 +945,21 @@ ipcMain.handle("open_pdf_external", async (_event, data) => {
 });
 
 function sendUpdate(payload: { status: string; version?: string; percent?: number }) {
+  if (updateStopped && payload.status !== "cancelled") return;
   win?.webContents.send("app_update", payload);
 }
 
 let updaterReady = false;
+let updateStopped = false;
+let updateCancellation: { cancel: () => void } | null = null;
+
+function rememberUpdate(result: { cancellationToken?: { cancel: () => void }; downloadPromise?: Promise<unknown> | null } | null | undefined) {
+  result?.downloadPromise?.catch(() => {});
+  if (!updateCancellation && result?.cancellationToken) updateCancellation = result.cancellationToken;
+  if (!updateStopped) return;
+  updateCancellation?.cancel();
+  updateCancellation = null;
+}
 
 function applyUpdateFeed() {
   autoUpdater.setFeedURL(updateFeed(readSettings().updateProxy));
@@ -961,10 +980,19 @@ function setupUpdater() {
     sendUpdate({ status: "downloading", percent: Math.round(progress.percent) });
   });
   autoUpdater.on("update-downloaded", (info) => {
+    updateCancellation = null;
+    updateStopped = false;
     logInfo(`新版本 v${info.version} 已下载`);
     sendUpdate({ status: "downloaded", version: info.version });
   });
+  autoUpdater.on("update-cancelled", () => {
+    updateCancellation = null;
+    if (!updateStopped) return;
+    logInfo("已取消更新下载");
+    sendUpdate({ status: "cancelled" });
+  });
   autoUpdater.on("error", (error) => {
+    updateCancellation = null;
     const text = error instanceof Error ? error.message : "检查更新失败";
     logError(text);
     sendUpdate({ status: "error" });
@@ -978,8 +1006,18 @@ ipcMain.handle("save_settings", (_event, data: string) => {
   const prev = readSettings();
   const next = writeSettings(JSON.parse(data));
   if (app.isPackaged && prev.updateProxy !== next.updateProxy) {
+    if (updateCancellation) {
+      const restart = next.checkOnStartup;
+      if (!restart) updateStopped = true;
+      updateCancellation.cancel();
+      updateCancellation = null;
+      if (!restart) sendUpdate({ status: "cancelled" });
+    }
     applyUpdateFeed();
-    if (next.checkOnStartup) autoUpdater.checkForUpdates().catch(() => {});
+    if (next.checkOnStartup) {
+      updateStopped = false;
+      autoUpdater.checkForUpdates().then((result) => rememberUpdate(result)).catch(() => {});
+    }
   }
   return next;
 });
@@ -988,13 +1026,23 @@ ipcMain.handle("check_update", async () => {
   if (!app.isPackaged) return { ok: false, reason: "unpackaged" };
   if (!updaterReady) setupUpdater();
   applyUpdateFeed();
+  updateStopped = false;
   try {
     const result = await autoUpdater.checkForUpdates();
+    rememberUpdate(result);
     const version = result?.updateInfo?.version || "";
     return { ok: true, version, available: Boolean(version && version !== app.getVersion()) };
   } catch {
     return { ok: false, reason: "network" };
   }
+});
+
+ipcMain.handle("cancel_update", () => {
+  updateStopped = true;
+  const token = updateCancellation;
+  updateCancellation = null;
+  token?.cancel();
+  sendUpdate({ status: "cancelled" });
 });
 
 ipcMain.handle("app_version", () => app.getVersion());

@@ -11,12 +11,12 @@
       <div class="toolbar-row">
         <div class="actions">
           <span class="add-split">
-            <a-button type="primary" ghost @click="opendir('file')">
+            <a-button type="primary" @click="opendir('file')">
               <template #icon><folder-open-outlined /></template>
               添加图片
             </a-button>
             <a-dropdown v-model:open="addMenuOpen" placement="bottomLeft" trigger="click">
-              <a-button type="primary" ghost class="add-caret" aria-label="选择文件夹">
+              <a-button type="primary" class="add-caret" aria-label="选择文件夹">
                 <down-outlined />
               </a-button>
               <template #overlay>
@@ -170,6 +170,8 @@
               :src="fileSrc(item.path)"
               :alt="item.name"
               :style="imageStyle(item)"
+              loading="lazy"
+              decoding="async"
               draggable="false"
             />
             <span class="index">{{ i + 1 }}</span>
@@ -249,22 +251,42 @@
       </div>
     </a-modal>
 
-    <a-modal v-model:open="state.settingsOpen" title="设置" :footer="null" :width="440">
+    <a-modal v-model:open="state.settingsOpen" title="设置" :width="440">
+      <template #footer>
+        <div class="setting-actions">
+          <span class="setting-version">{{ state.version ? `当前版本 v${state.version}` : "当前版本" }}</span>
+          <a-button :loading="state.checkingUpdate" @click="checkUpdate">检查更新</a-button>
+          <a-button :disabled="state.settingsSaving" @click="state.settingsOpen = false">取消</a-button>
+          <a-button type="primary" :loading="state.settingsSaving" @click="saveSettings">保存</a-button>
+        </div>
+      </template>
       <label class="setting">
-        <a-checkbox v-model:checked="settings.openPdfExternal">通过默认程序打开 PDF</a-checkbox>
-        <span>不勾选时，预览在软件内打开。</span>
+        <a-checkbox v-model:checked="settingsDraft.openPdfExternal">通过默认程序打开 PDF</a-checkbox>
+        <span>不勾选时，预览在软件内打开。保存后立即生效。</span>
       </label>
       <label class="setting">
         <span class="setting-label">更新代理</span>
-        <a-select v-model:value="settings.updateProxy" class="setting-select" :options="proxyOptions" />
-        <span>访问 GitHub 较慢时，用代理检查更新。选「直接连接」则不用代理。</span>
+        <a-select v-model:value="settingsDraft.updateProxy" class="setting-select" :options="proxyOptions" />
+        <span>访问 GitHub 较慢时，用代理检查更新。选「直接连接」则不用代理。保存后立即生效。</span>
       </label>
       <label class="setting">
-        <a-checkbox v-model:checked="settings.checkOnStartup">启动时检查更新</a-checkbox>
+        <a-checkbox v-model:checked="settingsDraft.checkOnStartup">启动时检查更新</a-checkbox>
       </label>
-      <div class="setting-foot">
-        <span>{{ state.version ? `当前版本 v${state.version}` : "当前版本" }}</span>
-        <a-button :loading="state.checkingUpdate" @click="checkUpdate">检查更新</a-button>
+      <div
+        v-if="state.update.status === 'available' || state.update.status === 'downloading' || state.update.status === 'downloaded'"
+        class="setting-update"
+      >
+        <div class="setting-update-row">
+          <span v-if="state.update.status === 'downloaded'">v{{ state.update.version }} 已下载，可以重启安装</span>
+          <span v-else>正在下载 {{ state.update.version ? `v${state.update.version} ` : "" }}{{ state.update.percent }}%</span>
+          <a-button v-if="state.update.status === 'downloaded'" type="primary" size="small" @click="installUpdate">立即重启</a-button>
+          <a-button v-else size="small" @click="closeUpdate">取消下载</a-button>
+        </div>
+        <a-progress
+          :percent="state.update.status === 'downloaded' ? 100 : state.update.percent"
+          :show-info="false"
+          stroke-color="#1d4ed8"
+        />
       </div>
     </a-modal>
 
@@ -368,11 +390,13 @@
       v-model:open="state.updateOpen"
       title="发现新版本"
       :ok-text="state.update.status === 'downloaded' ? '立即重启' : '正在下载'"
-      cancel-text="稍后"
+      :cancel-text="state.update.status === 'downloaded' ? '稍后' : '取消下载'"
       :ok-button-props="{ disabled: state.update.status !== 'downloaded' }"
       @ok="installUpdate"
+      @cancel="closeUpdate"
     >
       <p v-if="state.update.status !== 'downloaded'" class="update-copy">正在下载 {{ state.update.percent }}%</p>
+      <p v-else class="update-copy">v{{ state.update.version }} 已下载，可以重启安装</p>
       <a-progress
         :percent="state.update.status === 'downloaded' ? 100 : state.update.percent"
         :show-info="false"
@@ -388,12 +412,14 @@
     >
       更新到 v{{ state.update.version }}
     </button>
-    <span v-else-if="state.update.status === 'downloading'" class="version-badge">
-      正在更新 {{ state.update.percent }}%
-    </span>
-    <span v-else-if="state.update.status === 'available'" class="version-badge">
-      v{{ state.update.version }}
-    </span>
+    <button
+      v-else-if="state.update.status === 'downloading' || state.update.status === 'available'"
+      type="button"
+      class="version-badge"
+      @click="state.updateOpen = true"
+    >
+      {{ state.update.status === 'downloading' ? `正在更新 ${state.update.percent}%` : `v${state.update.version}` }}
+    </button>
     <span v-else-if="state.version" class="version-badge">v{{ state.version }}</span>
 
     <div v-if="state.draggingOver" class="drop-mask">
@@ -428,16 +454,7 @@ import { Modal, message } from "ant-design-vue";
 import { beginEdit, takeEditResult } from "../edit-session";
 import QRCode from "qrcode";
 import { IMAGE_EXT, fileName, fileSrc } from "../files";
-import {
-  BarController,
-  BarElement,
-  CategoryScale,
-  Chart,
-  LinearScale,
-  Tooltip,
-} from "chart.js";
 
-Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip);
 defineOptions({ name: "Print" });
 
 const router = useRouter();
@@ -471,7 +488,13 @@ const settings = reactive({
   updateProxy: "",
   checkOnStartup: true,
 });
+const settingsDraft = reactive({
+  openPdfExternal: false,
+  updateProxy: "",
+  checkOnStartup: true,
+});
 let settingsReady = false;
+let ignoreUpdate = false;
 const addMenuOpen = ref(false);
 
 const state = reactive({
@@ -483,6 +506,7 @@ const state = reactive({
   update: { status: "", version: "", percent: 0 },
   updateOpen: false,
   settingsOpen: false,
+  settingsSaving: false,
   checkingUpdate: false,
   pdfPath: "",
   pdfKey: "",
@@ -590,9 +614,12 @@ function formatBytes(size) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function drawCharts() {
+async function drawCharts() {
   usageChartInstance?.destroy();
   usageChartInstance = null;
+  if (!usageChart.value) return;
+  const { Chart, BarController, BarElement, CategoryScale, LinearScale, Tooltip } = await import("chart.js");
+  Chart.register(BarController, BarElement, CategoryScale, LinearScale, Tooltip);
   if (!usageChart.value) return;
   usageChartInstance = new Chart(usageChart.value, {
     type: "bar",
@@ -732,8 +759,41 @@ function settingsPayload() {
 }
 
 function persistSettings() {
-  if (!settingsReady || !window.ipcRenderer) return;
-  window.ipcRenderer.invoke("save_settings", JSON.stringify(settingsPayload())).catch(() => {});
+  if (!settingsReady || !window.ipcRenderer) return Promise.resolve();
+  return window.ipcRenderer.invoke("save_settings", JSON.stringify(settingsPayload())).catch(() => {});
+}
+
+function copySettings(target) {
+  target.openPdfExternal = settings.openPdfExternal;
+  target.updateProxy = settings.updateProxy;
+  target.checkOnStartup = settings.checkOnStartup;
+}
+
+async function saveSettings() {
+  const previous = {
+    openPdfExternal: settings.openPdfExternal,
+    updateProxy: settings.updateProxy,
+    checkOnStartup: settings.checkOnStartup,
+  };
+  settings.openPdfExternal = settingsDraft.openPdfExternal;
+  settings.updateProxy = settingsDraft.updateProxy;
+  settings.checkOnStartup = settingsDraft.checkOnStartup;
+  state.settingsSaving = true;
+  try {
+    if (settingsReady && window.ipcRenderer) {
+      await window.ipcRenderer.invoke("save_settings", JSON.stringify(settingsPayload()));
+    }
+    message.success("已保存，已生效");
+    state.settingsOpen = false;
+  } catch {
+    settings.openPdfExternal = previous.openPdfExternal;
+    settings.updateProxy = previous.updateProxy;
+    settings.checkOnStartup = previous.checkOnStartup;
+    message.error("保存失败");
+    return Promise.reject();
+  } finally {
+    state.settingsSaving = false;
+  }
 }
 
 async function loadSettings() {
@@ -748,6 +808,7 @@ async function loadSettings() {
     state.stack = saved.stack === "vertical" ? "vertical" : "auto";
   }
   settingsReady = true;
+  if (state.settingsOpen) copySettings(settingsDraft);
 }
 
 onBeforeUnmount(() => {
@@ -763,12 +824,21 @@ onMounted(() => {
   });
   window.ipcRenderer?.on("app_update", (_event, payload) => {
     const status = payload?.status || "";
+    if (status === "cancelled") {
+      ignoreUpdate = false;
+      state.updateOpen = false;
+      state.update = { status: "", version: "", percent: 0 };
+      return;
+    }
+    if (ignoreUpdate && status !== "downloaded") return;
+    if (status === "downloaded") ignoreUpdate = false;
     state.update = {
       status,
       version: payload?.version || state.update.version,
       percent: payload?.percent || 0,
     };
-    if (status === "available" || status === "downloaded") state.updateOpen = true;
+    if (state.settingsOpen) state.updateOpen = false;
+    else if (status === "available" || status === "downloaded") state.updateOpen = true;
   });
   window.ipcRenderer?.invoke("app_version").then((version) => {
     if (version) state.version = version;
@@ -839,6 +909,12 @@ onDeactivated(() => {
 });
 
 watch(() => JSON.stringify(settingsPayload()), persistSettings);
+
+watch(() => state.settingsOpen, (open) => {
+  if (!open) return;
+  copySettings(settingsDraft);
+  state.updateOpen = false;
+});
 
 function toItem(filePath) {
   uid += 1;
@@ -1184,6 +1260,17 @@ async function installUpdate() {
   await window.ipcRenderer?.invoke("install_update");
 }
 
+function closeUpdate() {
+  const active = state.update.status === "downloading" || state.update.status === "available";
+  if (!active) return;
+  ignoreUpdate = true;
+  state.update = { status: "", version: "", percent: 0 };
+  window.ipcRenderer?.invoke("cancel_update").catch(() => {
+    ignoreUpdate = false;
+  });
+  message.info("已取消下载");
+}
+
 async function handleMenuClick({ key }) {
   if (!window.ipcRenderer) {
     message.error("无法读取文件时间");
@@ -1261,7 +1348,7 @@ function onEnd() {
   overflow: hidden;
   padding: 16px 20px 36px;
   color: #172033;
-  background: #eef1f6;
+  background: #f5f5f7;
 }
 
 .update-copy {
@@ -1293,9 +1380,9 @@ button.version-badge {
   grid-template-columns: repeat(3, 76px);
   flex: none;
   overflow: hidden;
-  border: 1px solid #e7ebf2;
-  border-radius: 10px;
-  background: #f8fafc;
+  border: 0;
+  border-radius: 12px;
+  background: #f3f5f8;
 }
 
 .metric {
@@ -1334,12 +1421,13 @@ button.version-badge {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 16px;
-  padding: 12px;
-  border: 1px solid #e3e8f0;
-  border-radius: 16px;
-  background: #fff;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border: 0;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.04);
 }
 
 .toolbar-row {
@@ -1350,8 +1438,7 @@ button.version-badge {
 }
 
 .toolbar-row.options {
-  padding-top: 10px;
-  border-top: 1px solid #eef1f5;
+  padding-top: 2px;
 }
 
 .fetch-error {
@@ -1628,6 +1715,7 @@ button.version-badge {
   width: 32px;
   margin-left: -1px;
   padding-inline: 0;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.28);
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
@@ -1639,21 +1727,37 @@ button.version-badge {
   background: #e6ebf2;
 }
 
-.icon-btn {
+.icon-btn.ant-btn {
+  display: inline-flex;
   width: 32px;
-  padding-inline: 0;
-  color: #8b95a5;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 8px;
+  color: #6e6e73;
+  line-height: 0;
 }
 
-.icon-btn:hover {
-  color: #445066;
-  background: transparent;
+.icon-btn :deep(.ant-btn-icon) {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  line-height: 0;
+}
+
+.icon-btn.ant-btn:hover {
+  color: #1d1d1f;
+  background: rgba(0, 0, 0, 0.06);
 }
 
 .log-icon {
-  width: 1em;
-  height: 1em;
   display: block;
+  width: 16px;
+  height: 16px;
 }
 
 .setting {
@@ -1675,17 +1779,54 @@ button.version-badge {
   width: 100%;
 }
 
-.setting-foot {
+.setting-version {
+  margin-right: auto;
+  color: #8b95a5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.setting-actions {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.setting-actions :deep(.ant-btn) {
+  margin-inline-start: 0;
+}
+
+.setting-update {
+  margin: -4px 0 16px;
+  padding: 10px 12px 8px;
+  border-radius: 10px;
+  background: #f4f7fb;
+}
+
+.setting-update-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  color: #172033;
+  font-size: 13px;
+}
+
+.option {
   color: #8b95a5;
   font-size: 12px;
 }
 
-.option {
-  color: #445066;
-  font-size: 13px;
+.option :deep(.ant-segmented) {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.option :deep(.ant-segmented-item-selected),
+.option :deep(.ant-segmented-thumb) {
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.08);
 }
 
 .stage {

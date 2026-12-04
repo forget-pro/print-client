@@ -424,11 +424,10 @@ async function ensurePdf() {
 
 async function paintThumbs() {
   if (!pdfDoc) return;
-  const wanted = currentSheet.value.map((slot) => slot.page).filter(Boolean);
-  const next = { ...thumbs.value };
+  const wanted = [...new Set(currentSheet.value.map((slot) => slot.page).filter(Boolean))];
+  const next = {};
   for (const pageNumber of wanted) {
-    if (next[pageNumber]) continue;
-    next[pageNumber] = await renderPage(pageNumber, 720, 0.82);
+    next[pageNumber] = thumbs.value[pageNumber] || await renderPage(pageNumber, 420, 0.7);
   }
   thumbs.value = next;
 }

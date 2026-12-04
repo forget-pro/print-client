@@ -27,7 +27,7 @@
         </a-button>
       </div>
     </header>
-    <main ref="sheetsRef" class="sheets">
+    <main ref="sheetsRef" class="sheets" @scroll.passive="scheduleRender">
       <p v-if="loading" class="status">正在打开预览</p>
       <p v-else-if="error" class="status">{{ error }}</p>
       <canvas
@@ -68,6 +68,7 @@ const canvases = [];
 let pdfDoc = null;
 let renderId = 0;
 let observer = null;
+let renderTimer = 0;
 
 const title = computed(() => filePath.value.split(/[/\\]/).pop() || "PDF 预览");
 const zoomIndex = computed(() => zoomSteps.findIndex((step) => step >= zoom.value - 0.01));
@@ -101,27 +102,67 @@ function watchPages() {
   }
 }
 
-async function renderPages() {
+function scheduleRender() {
+  window.clearTimeout(renderTimer);
+  renderTimer = window.setTimeout(() => {
+    renderVisible();
+  }, 80);
+}
+
+function pageNear(canvas) {
+  const root = sheetsRef.value;
+  if (!root || !canvas) return false;
+  const rootBox = root.getBoundingClientRect();
+  const box = canvas.getBoundingClientRect();
+  const margin = root.clientHeight * 0.65;
+  return box.bottom >= rootBox.top - margin && box.top <= rootBox.bottom + margin;
+}
+
+function releaseCanvas(canvas) {
+  if (canvas.width <= 4) return;
+  canvas.width = 1;
+  canvas.height = 1;
+  canvas.dataset.ready = "";
+}
+
+async function renderVisible() {
   if (!pdfDoc) return;
   const id = ++renderId;
   await nextTick();
-  if (id !== renderId) return;
-  const fit = Math.min(960, (sheetsRef.value?.clientWidth || window.innerWidth) - 96);
+  if (id !== renderId || !pdfDoc) return;
+  const fit = Math.min(880, (sheetsRef.value?.clientWidth || window.innerWidth) - 96);
   const cssWidth = Math.max(280, Math.round(fit * zoom.value));
-  const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+  const outputScale = Math.min(window.devicePixelRatio || 1, 1.25);
   for (let index = 1; index <= pdfDoc.numPages; index += 1) {
     if (id !== renderId) return;
+    const canvas = canvases[index];
+    if (!canvas) continue;
     const page = await pdfDoc.getPage(index);
     const base = page.getViewport({ scale: 1 });
-    const viewport = page.getViewport({ scale: (cssWidth / base.width) * outputScale });
-    const canvas = canvases[index];
-    const context = canvas?.getContext("2d");
-    if (!canvas || !context) continue;
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
+    const cssHeight = Math.max(1, Math.round(cssWidth * (base.height / base.width)));
     canvas.style.width = `${cssWidth}px`;
-    canvas.style.height = `${Math.floor(viewport.height / outputScale)}px`;
+    canvas.style.height = `${cssHeight}px`;
+    if (!pageNear(canvas)) {
+      releaseCanvas(canvas);
+      page.cleanup?.();
+      continue;
+    }
+    const pixelWidth = Math.floor((cssWidth / base.width) * base.width * outputScale);
+    const viewport = page.getViewport({ scale: (cssWidth / base.width) * outputScale });
+    const nextWidth = Math.floor(viewport.width);
+    const nextHeight = Math.floor(viewport.height);
+    if (canvas.dataset.ready === "1" && canvas.width === nextWidth && canvas.height === nextHeight) {
+      page.cleanup?.();
+      continue;
+    }
+    const context = canvas.getContext("2d", { alpha: false });
+    if (!context) continue;
+    canvas.width = nextWidth;
+    canvas.height = nextHeight;
     await page.render({ canvasContext: context, viewport }).promise;
+    if (id !== renderId) return;
+    canvas.dataset.ready = "1";
+    page.cleanup?.();
   }
   if (id === renderId) watchPages();
 }
@@ -143,7 +184,7 @@ async function showFile(pdfPath) {
     const bytes = await window.ipcRenderer.invoke("read_preview_pdf", pdfPath);
     pdfDoc = await pdfjs.getDocument({ data: pdfBytes(bytes) }).promise;
     pages.value = Array.from({ length: pdfDoc.numPages }, (_, index) => index + 1);
-    await renderPages();
+    await renderVisible();
   } catch {
     error.value = "预览打开失败";
     pages.value = [];
@@ -157,7 +198,7 @@ function changeZoom(direction) {
   const next = zoomSteps[zoomIndex.value + direction];
   if (!next || next === zoom.value) return;
   zoom.value = next;
-  renderPages();
+  renderVisible();
 }
 
 function goPage(page) {
@@ -171,8 +212,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   renderId += 1;
+  window.clearTimeout(renderTimer);
   observer?.disconnect();
   pdfDoc?.destroy?.();
+  pdfDoc = null;
 });
 
 </script>

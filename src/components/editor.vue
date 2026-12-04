@@ -175,6 +175,8 @@ import { currentEdit, editVersion, finishEdit, sessionReady } from "../edit-sess
 import { beginPrint } from "../print-session";
 import { IMAGE_EXT, fileName, fileSrc } from "../files";
 
+defineOptions({ name: "Editor" });
+
 const router = useRouter();
 const stageRef = ref(null);
 const status = ref("正在打开图片");
